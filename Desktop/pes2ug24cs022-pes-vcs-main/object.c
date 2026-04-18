@@ -82,6 +82,89 @@ static int write_full(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_t *len_out) {
+    if (!id || !type_out || !data_out || !len_out) return -1;
+
+    char path[512];
+    object_path(id, path, sizeof(path));
+
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+
+    uint8_t *buffer = NULL;
+    size_t buffer_size = 8192;
+    size_t buffer_filled = 0;
+
+    while (1) {
+        uint8_t *new_buffer = realloc(buffer, buffer_size);
+        if (!new_buffer) {
+            free(buffer);
+            fclose(f);
+            return -1;
+        }
+        buffer = new_buffer;
+
+        size_t nread = fread(buffer + buffer_filled, 1, buffer_size - buffer_filled, f);
+        if (nread == 0) break;
+        buffer_filled += nread;
+
+        if (buffer_filled == buffer_size) {
+            buffer_size *= 2;
+        }
+    }
+    fclose(f);
+
+    char type_name_str[16];
+    const uint8_t *space = memchr(buffer, ' ', buffer_filled);
+    if (!space) {
+        free(buffer);
+        return -1;
+    }
+
+    size_t type_len = (size_t)(space - buffer);
+    if (type_len >= sizeof(type_name_str)) {
+        free(buffer);
+        return -1;
+    }
+
+    memcpy(type_name_str, buffer, type_len);
+    type_name_str[type_len] = '\0';
+
+    if (strcmp(type_name_str, "blob") == 0) {
+        *type_out = OBJ_BLOB;
+    } else if (strcmp(type_name_str, "tree") == 0) {
+        *type_out = OBJ_TREE;
+    } else if (strcmp(type_name_str, "commit") == 0) {
+        *type_out = OBJ_COMMIT;
+    } else {
+        free(buffer);
+        return -1;
+    }
+
+    const uint8_t *null_byte = memchr(space + 1, '\0', buffer_filled - (size_t)(space - buffer) - 1);
+    if (!null_byte) {
+        free(buffer);
+        return -1;
+    }
+
+    size_t data_start = (size_t)(null_byte - buffer) + 1;
+    size_t data_len = buffer_filled - data_start;
+
+    *data_out = malloc(data_len ? data_len : 1);
+    if (!*data_out) {
+        free(buffer);
+        return -1;
+    }
+
+    if (data_len > 0) {
+        memcpy(*data_out, buffer + data_start, data_len);
+    }
+
+    free(buffer);
+    *len_out = data_len;
+    return 0;
+}
+
 int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out) {
     const char *type_name = object_type_name(type);
     if (!type_name || !id_out) return -1;
